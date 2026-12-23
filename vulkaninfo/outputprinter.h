@@ -2,6 +2,7 @@
  * Copyright (c) 2019 The Khronos Group Inc.
  * Copyright (c) 2019 Valve Corporation
  * Copyright (c) 2019 LunarG, Inc.
+ * Copyright (c) 2023 RasterGrid Kft.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -30,59 +31,62 @@
 
 #include <assert.h>
 
+#include "vulkaninfo.h"
+
 std::string insert_quotes(std::string s) { return "\"" + s + "\""; }
 
-std::string to_string_16(uint8_t uid[16]) {
-    std::stringstream stream;
-    stream << std::setw(2) << std::hex;
-    stream << (int)uid[0] << (int)uid[1] << (int)uid[2] << (int)uid[3] << "-";
-    stream << (int)uid[4] << (int)uid[5] << "-";
-    stream << (int)uid[6] << (int)uid[7] << "-";
-    stream << (int)uid[8] << (int)uid[9] << "-";
-    stream << (int)uid[10] << (int)uid[11] << (int)uid[12] << (int)uid[13] << (int)uid[14] << (int)uid[15];
-
-    return stream.str();
+std::string to_string(const std::array<uint8_t, 16> &uid) {
+    std::stringstream ss;
+    ss << std::hex << std::setfill('0');
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) ss << '-';
+        ss << std::setw(2) << static_cast<unsigned>(uid[i]);
+    }
+    return ss.str();
+}
+std::string to_string(const std::array<uint8_t, 8> &uid) {
+    std::stringstream ss;
+    ss << std::hex << std::setfill('0');
+    for (int i = 0; i < 8; ++i) {
+        if (i == 4) ss << '-';
+        ss << std::setw(2) << static_cast<unsigned>(uid[i]);
+    }
+    return ss.str();
 }
 
-std::string to_string_8(uint8_t uid[8]) {
-    std::stringstream stream;
-    stream << std::setw(2) << std::hex;
-    stream << (int)uid[0] << (int)uid[1] << (int)uid[2] << (int)uid[3] << "-";
-    stream << (int)uid[4] << (int)uid[5] << (int)uid[6] << (int)uid[7];
-
-    return stream.str();
+std::ostream &operator<<(std::ostream &out, const VkConformanceVersion &v) {
+    return out << static_cast<unsigned>(v.major) << "." << static_cast<unsigned>(v.minor) << "."
+               << static_cast<unsigned>(v.subminor) << "." << static_cast<unsigned>(v.patch);
 }
 
-std::string VkVersionString(uint32_t version) {
-    uint32_t major = version >> 22;
-    uint32_t minor = (version >> 12) & 0x3ff;
-    uint32_t patch = version & 0xfff;
-    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
-}
+enum class OutputType { text, html, json, vkconfig_output };
 
-std::string VkVersionString(VulkanVersion v) {
-    return std::to_string(v.major) + "." + std::to_string(v.minor) + "." + std::to_string(v.patch);
-}
-
-enum class OutputType { text, html, json };
+struct PrinterCreateDetails {
+    OutputType output_type = OutputType::text;
+    bool print_to_file = false;
+    std::string file_name = APP_SHORT_NAME ".txt";
+    std::string start_string = "";
+};
 
 class Printer {
-   public:
-    Printer(OutputType output_type, std::ostream &out, const uint32_t selected_gpu, const VulkanVersion vulkan_version)
-        : output_type(output_type), out(out) {
+  public:
+    Printer(const PrinterCreateDetails &details, std::ostream &out, const APIVersion vulkan_version)
+        : output_type(details.output_type), out(out) {
+        StackNode node{};
+        node.is_first_item = false;
+        node.indents = 0;
         switch (output_type) {
             case (OutputType::text):
-                out << "==========\n";
-                out << "VULKANINFO\n";
-                out << "==========\n\n";
-                out << "Vulkan Instance Version: " << VkVersionString(vulkan_version) << "\n\n\n";
-
+                out << std::string(strlen(APP_UPPER_CASE_NAME), '=') << "\n";
+                out << APP_UPPER_CASE_NAME "\n";
+                out << std::string(strlen(APP_UPPER_CASE_NAME), '=') << "\n\n";
+                out << API_NAME " Instance Version: " << APIVersion(vulkan_version) << "\n\n\n";
                 break;
             case (OutputType::html):
                 out << "<!doctype html>\n";
                 out << "<html lang='en'>\n";
                 out << "\t<head>\n";
-                out << "\t\t<title>vulkaninfo</title>\n";
+                out << "\t\t<title>" APP_SHORT_NAME "</title>\n";
                 out << "\t\t<style>\n";
                 out << "\t\thtml {\n";
                 out << "\t\t\tbackground-color: #0b1e48;\n";
@@ -164,48 +168,40 @@ class Printer {
                 out << "\t</head>\n";
                 out << "\t<body>\n";
                 out << "\t\t<div id='header'>\n";
-                out << "\t\t\t<h1>vulkaninfo</h1>\n";
+                out << "\t\t\t<h1>" APP_SHORT_NAME "</h1>\n";
                 out << "\t\t</div>\n";
                 out << "\t\t<div id='wrapper'>\n";
-
-                out << "\t\t\t<details><summary>Vulkan Instance Version: <span class='val'>" << VkVersionString(vulkan_version)
+                out << "\t\t\t<details><summary>" API_NAME " Instance Version: <span class='val'>" << APIVersion(vulkan_version)
                     << "</span></summary></details>\n\t\t\t<br />\n";
-                indents += 3;
+                node.indents = 3;
                 break;
             case (OutputType::json):
-                out << "{\n";
-                out << "\t\"$schema\": \"https://schema.khronos.org/vulkan/devsim_1_0_0.json#\",\n";
-                out << "\t\"comments\": {\n";
-                out << "\t\t\"desc\": \"JSON configuration file describing GPU " << selected_gpu
-                    << ". Generated using the vulkaninfo program.\",\n";
-                out << "\t\t\"vulkanApiVersion\": \"" << VkVersionString(vulkan_version) << "\"\n";
-                out << "\t}";
-                indents++;
-                is_first_item.push(false);
+            case (OutputType::vkconfig_output):
+                out << details.start_string;
+                node.indents = 1;
                 break;
             default:
                 break;
         }
+        object_stack.push(node);
     }
     ~Printer() {
         switch (output_type) {
             case (OutputType::text):
-
                 break;
             case (OutputType::html):
                 out << "\t\t</div>\n";
                 out << "\t</body>\n";
                 out << "</html>\n";
-                indents -= 3;
                 break;
             case (OutputType::json):
+            case (OutputType::vkconfig_output):
                 out << "\n}\n";
-                indents--;
-                is_first_item.pop();
-                assert(is_first_item.empty() && "mismatched number of ObjectStart/ObjectEnd or ArrayStart/ArrayEnd's");
                 break;
         }
-        assert(indents == 0 && "indents must be zero at program end");
+        assert(!object_stack.empty() && "mismatched number of ObjectStart/ObjectEnd or ArrayStart/ArrayEnd's");
+        object_stack.pop();
+        assert(object_stack.empty() && "indents must be zero at program end");
     };
 
     Printer(const Printer &) = delete;
@@ -213,112 +209,197 @@ class Printer {
 
     OutputType Type() { return output_type; }
 
+    // When an error occurs, call this to create a valid output file. Needed for json/html
+    void FinishOutput() {
+        while (!object_stack.empty()) {
+            switch (output_type) {
+                case (OutputType::text):
+                    break;
+                case (OutputType::html):
+                    while (get_top().indents > 3) {
+                        out << "</details>\n";
+                    }
+                    break;
+                case (OutputType::json):
+                case (OutputType::vkconfig_output):
+                    out << "\n" << std::string(static_cast<size_t>(get_top().indents), '\t');
+                    if (get_top().is_array) {
+                        out << "]";
+                    } else {
+                        out << "}";
+                    }
+                    break;
+                default:
+                    break;
+            }
+            object_stack.pop();
+        }
+    }
+
     // Custom Formatting
     // use by prepending with p.SetXXX().ObjectStart/ArrayStart
 
     Printer &SetHeader() {
-        set_next_header = true;
+        get_top().set_next_header = true;
         return *this;
     }
 
     Printer &SetSubHeader() {
-        set_next_subheader = true;
+        get_top().set_next_subheader = true;
         return *this;
     }
 
     Printer &SetOpenDetails() {
-        set_details_open = true;
+        get_top().set_details_open = true;
+        return *this;
+    }
+
+    Printer &SetAlwaysOpenDetails(bool value = true) {
+        get_top().should_always_open = value;
         return *this;
     }
 
     Printer &SetTitleAsType() {
-        set_object_name_as_type = true;
+        get_top().set_object_name_as_type = true;
         return *this;
     }
 
     Printer &SetAsType() {
-        set_as_type = true;
+        get_top().set_as_type = true;
+        return *this;
+    }
+
+    Printer &SetIgnoreMinWidthInChild() {
+        get_top().ignore_min_width_parameter_in_child = true;
+        return *this;
+    }
+
+    Printer &SetMinKeyWidth(size_t min_key_width) {
+        get_top().min_key_width = min_key_width;
         return *this;
     }
 
     Printer &SetElementIndex(int index) {
         assert(index >= 0 && "cannot set element index to a negative value");
-        element_index = index;
+        get_top().element_index = index;
+        return *this;
+    }
+    Printer &SetValueDescription(std::string str) {
+        value_description = str;
         return *this;
     }
 
-    void ObjectStart(std::string object_name) {
+    void ObjectStart(std::string object_name, int32_t count_subobjects = -1) {
         switch (output_type) {
             case (OutputType::text): {
-                out << std::string(static_cast<size_t>(indents), '\t') << object_name;
-                if (element_index != -1) {
-                    out << "[" << element_index << "]";
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << object_name;
+                if (!value_description.empty()) {
+                    out << " (" << value_description << ")";
+                    value_description = {};
                 }
-                out << ":\n";
+                if (get_top().element_index != -1) {
+                    out << "[" << get_top().element_index << "]";
+                }
+                out << ":";
+                if (count_subobjects >= 0) {
+                    out << " count = " << count_subobjects;
+                }
+                out << "\n";
                 size_t headersize = object_name.size() + 1;
-                if (element_index != -1) {
-                    headersize += 1 + std::to_string(element_index).size();
-                    element_index = -1;
+                if (count_subobjects >= 0) {
+                    headersize += 9 + std::to_string(count_subobjects).size();
+                }
+                if (get_top().element_index != -1) {
+                    headersize += 2 + std::to_string(get_top().element_index).size();
+                    get_top().element_index = -1;
                 }
                 PrintHeaderUnderlines(headersize);
                 break;
             }
             case (OutputType::html):
-                out << std::string(static_cast<size_t>(indents), '\t');
-                if (set_details_open) {
+                out << std::string(static_cast<size_t>(get_top().indents), '\t');
+                if (get_top().set_details_open || get_top().should_always_open) {
                     out << "<details open>";
-                    set_details_open = false;
+                    get_top().set_details_open = false;
                 } else {
                     out << "<details>";
                 }
                 out << "<summary>";
-                if (set_object_name_as_type) {
+                if (get_top().set_object_name_as_type) {
                     out << "<span class='type'>" << object_name << "</span>";
-                    set_object_name_as_type = false;
+                    get_top().set_object_name_as_type = false;
                 } else {
                     out << object_name;
                 }
-                if (element_index != -1) {
-                    out << "[<span class='val'>" << element_index << "</span>]";
-                    element_index = -1;
+                if (!value_description.empty()) {
+                    out << " (" << value_description << ")";
+                    value_description = {};
+                }
+                if (get_top().element_index != -1) {
+                    out << "[<span class='val'>" << get_top().element_index << "</span>]";
+                    get_top().element_index = -1;
+                }
+                if (count_subobjects >= 0) {
+                    out << ": count = <span class='val'>" << std::to_string(count_subobjects) << "</span>";
                 }
                 out << "</summary>\n";
                 break;
             case (OutputType::json):
-                if (!is_first_item.top()) {
+                if (!get_top().is_first_item) {
                     out << ",\n";
                 } else {
-                    is_first_item.top() = false;
+                    get_top().is_first_item = false;
                 }
-                out << std::string(static_cast<size_t>(indents), '\t');
+                out << std::string(static_cast<size_t>(get_top().indents), '\t');
                 // Objects with no name are elements in an array of objects
-                if (object_name == "" || element_index != -1) {
+                if (get_top().is_array || object_name == "" || get_top().element_index != -1) {
                     out << "{\n";
-                    element_index = -1;
+                    get_top().element_index = -1;
                 } else {
                     out << "\"" << object_name << "\": {\n";
                 }
+                if (!value_description.empty()) {
+                    value_description = {};
+                }
+                break;
+            case (OutputType::vkconfig_output):
+                if (!get_top().is_first_item) {
+                    out << ",\n";
+                } else {
+                    get_top().is_first_item = false;
+                }
+                out << std::string(static_cast<size_t>(get_top().indents), '\t');
 
-                is_first_item.push(true);
+                if (get_top().is_array && get_top().element_index != -1) {
+                    out << "\"" << object_name << "[" << get_top().element_index << "]\": ";
+                    get_top().element_index = -1;
+                } else if (!get_top().is_array) {
+                    out << "\"" << object_name << "\": ";
+                }
+                out << "{\n";
+                if (!value_description.empty()) {
+                    value_description = {};
+                }
                 break;
             default:
                 break;
         }
-        indents++;
+        push_node(false);
     }
     void ObjectEnd() {
-        indents--;
-        assert(indents >= 0 && "indents cannot go below zero");
+        assert(get_top().is_array == false && "cannot call ObjectEnd while inside an Array");
+        object_stack.pop();
+        assert(get_top().indents >= 0 && "indents cannot go below zero");
         switch (output_type) {
             case (OutputType::text):
 
                 break;
             case (OutputType::html):
-                out << std::string(static_cast<size_t>(indents), '\t') << "</details>\n";
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << "</details>\n";
                 break;
             case (OutputType::json):
-                out << "\n" << std::string(static_cast<size_t>(indents), '\t') << "}";
-                is_first_item.pop();
+            case (OutputType::vkconfig_output):
+                out << "\n" << std::string(static_cast<size_t>(get_top().indents), '\t') << "}";
                 break;
             default:
                 break;
@@ -326,49 +407,62 @@ class Printer {
     }
     void ArrayStart(std::string array_name, size_t element_count = 0) {
         switch (output_type) {
-            case (OutputType::text):
-                out << std::string(static_cast<size_t>(indents), '\t') << array_name << ": "
-                    << "count = " << element_count << "\n";
-                PrintHeaderUnderlines(array_name.size() + 1);
+            case (OutputType::text): {
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << array_name << ":";
+                size_t underline_count = array_name.size() + 1;
+                if (element_count > 0) {
+                    out << " count = " << element_count;
+                    underline_count += 9 + std::to_string(element_count).size();
+                }
+                out << "\n";
+                PrintHeaderUnderlines(underline_count);
                 break;
+            }
             case (OutputType::html):
-                out << std::string(static_cast<size_t>(indents), '\t');
-                if (set_details_open) {
+                out << std::string(static_cast<size_t>(get_top().indents), '\t');
+                if (get_top().set_details_open || get_top().should_always_open) {
                     out << "<details open>";
-                    set_details_open = false;
+                    get_top().set_details_open = false;
                 } else {
                     out << "<details>";
                 }
-                out << "<summary>" << array_name << ": count = <span class='val'>" << element_count << "</span></summary>\n";
+                out << "<summary>" << array_name;
+                if (element_count > 0) {
+                    out << ": count = <span class='val'>" << element_count << "</span>";
+                }
+                out << "</summary>\n";
                 break;
             case (OutputType::json):
-                if (!is_first_item.top()) {
+            case (OutputType::vkconfig_output):
+                if (!get_top().is_first_item) {
                     out << ",\n";
                 } else {
-                    is_first_item.top() = false;
+                    get_top().is_first_item = false;
                 }
-                out << std::string(static_cast<size_t>(indents), '\t') << "\"" << array_name << "\": "
-                    << "[\n";
-                is_first_item.push(true);
+                out << std::string(static_cast<size_t>(get_top().indents), '\t');
+                if (!get_top().is_array) {
+                    out << "\"" << array_name << "\": ";
+                }
+                out << "[\n";
                 break;
             default:
                 break;
         }
-        indents++;
+        push_node(true);
     }
     void ArrayEnd() {
-        indents--;
-        assert(indents >= 0 && "indents cannot go below zero");
+        assert(get_top().is_array == true && "cannot call ArrayEnd while inside an Object");
+        object_stack.pop();
+        assert(get_top().indents >= 0 && "indents cannot go below zero");
         switch (output_type) {
             case (OutputType::text):
-
                 break;
             case (OutputType::html):
-                out << std::string(static_cast<size_t>(indents), '\t') << "</details>\n";
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << "</details>\n";
                 break;
             case (OutputType::json):
-                out << "\n" << std::string(static_cast<size_t>(indents), '\t') << "]";
-                is_first_item.pop();
+            case (OutputType::vkconfig_output):
+                out << "\n" << std::string(static_cast<size_t>(get_top().indents), '\t') << "]";
                 break;
             default:
                 break;
@@ -376,130 +470,178 @@ class Printer {
     }
 
     // For printing key-value pairs.
-    // min_key_width lines up the values listed
     // value_description is for reference information and is displayed inside parenthesis after the value
     template <typename T>
-    void PrintKeyValue(std::string key, T value, size_t min_key_width = 0, std::string value_description = "") {
+    void PrintKeyValue(std::string key, T value) {
+        // If we are inside of an array, Print the value as an element
+        if (get_top().is_array) {
+            PrintElement(value);
+            return;
+        }
+
         switch (output_type) {
             case (OutputType::text):
-                if (min_key_width > key.size()) {
-                    out << std::string(static_cast<size_t>(indents), '\t') << key << std::string(min_key_width - key.size(), ' ');
-                } else {
-                    out << std::string(static_cast<size_t>(indents), '\t') << key;
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << key;
+                if (get_top().min_key_width > key.size() && !get_top().ignore_min_width_parameter) {
+                    out << std::string(get_top().min_key_width - key.size(), ' ');
                 }
                 out << " = " << value;
                 if (value_description != "") {
                     out << " (" << value_description << ")";
+                    value_description = {};
                 }
                 out << "\n";
                 break;
             case (OutputType::html):
-                out << std::string(static_cast<size_t>(indents), '\t') << "<details><summary>" << key;
-                if (min_key_width > key.size()) {
-                    out << std::string(min_key_width - key.size(), ' ');
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << "<details><summary>" << key;
+                if (get_top().min_key_width > key.size()) {
+                    out << std::string(get_top().min_key_width - key.size(), ' ');
                 }
-                if (set_as_type) {
-                    set_as_type = false;
+                if (get_top().set_as_type) {
+                    get_top().set_as_type = false;
                     out << " = <span class='type'>" << value << "</span>";
                 } else {
                     out << " = <span class='val'>" << value << "</span>";
                 }
-                if (value_description != "") {
+                if (!value_description.empty()) {
                     out << " (<span class='val'>" << value_description << "</span>)";
+                    value_description = {};
                 }
                 out << "</summary></details>\n";
                 break;
             case (OutputType::json):
-                if (!is_first_item.top()) {
+            case (OutputType::vkconfig_output):
+                if (!get_top().is_first_item) {
                     out << ",\n";
                 } else {
-                    is_first_item.top() = false;
+                    get_top().is_first_item = false;
                 }
-                out << std::string(static_cast<size_t>(indents), '\t') << "\"" << key << "\": " << value;
+                out << std::string(static_cast<size_t>(get_top().indents), '\t');
+                if (!get_top().is_array) {
+                    out << "\"" << key << "\": ";
+                }
+                if (!value_description.empty()) {
+                    out << "\"" << value << " (" << value_description << ")\"";
+                    value_description = {};
+                } else {
+                    out << value;
+                }
+            default:
+                break;
+        }
+    }
+
+    // Need a specialization to handle C style arrays since they are implicitly converted to pointers
+    template <size_t N>
+    void PrintKeyValue(std::string key, const uint8_t (&values)[N]) {
+        switch (output_type) {
+            case (OutputType::json): {
+                ArrayStart(key, N);
+                for (uint32_t i = 0; i < N; i++) {
+                    PrintElement(static_cast<uint32_t>(values[i]));
+                }
+                ArrayEnd();
+                break;
+            }
+            default: {
+                std::array<uint8_t, N> arr{};
+                std::copy(std::begin(values), std::end(values), std::begin(arr));
+                PrintKeyString(key, to_string(arr));
+                break;
+            }
+        }
+    }
+
+    // For printing key - string pairs (necessary because of json)
+    void PrintKeyString(std::string key, std::string value) {
+        switch (output_type) {
+            case (OutputType::text):
+            case (OutputType::html):
+                PrintKeyValue(key, value);
+                break;
+            case (OutputType::json):
+            case (OutputType::vkconfig_output):
+                if (!value_description.empty()) {
+                    // PrintKeyValue adds the necessary quotes when printing with a value description set
+                    PrintKeyValue(key, EscapeJSONCString(value));
+                } else {
+                    PrintKeyValue(key, std::string("\"") + EscapeJSONCString(value) + "\"");
+                }
+                break;
             default:
                 break;
         }
     }
 
     // For printing key - string pairs (necessary because of json)
-    void PrintKeyString(std::string key, std::string value, size_t min_key_width = 0, std::string value_description = "") {
-        switch (output_type) {
-            case (OutputType::text):
-            case (OutputType::html):
-                PrintKeyValue(key, value, min_key_width, value_description);
-                break;
-            case (OutputType::json):
-                PrintKeyValue(key, std::string("\"") + value + "\"", min_key_width, value_description);
-                break;
-            default:
-                break;
-        }
-    }
-
-    // For printing key - string pairs (necessary because of json)
-    void PrintKeyBool(std::string key, bool value, size_t min_key_width = 0, std::string value_description = "") {
-        switch (output_type) {
-            case (OutputType::text):
-            case (OutputType::html):
-                PrintKeyValue(key, value ? "true" : "false", min_key_width, value_description);
-                break;
-            case (OutputType::json):
-                PrintKeyValue(key, value, min_key_width, value_description);
-                break;
-            default:
-                break;
-        }
-    }
+    void PrintKeyBool(std::string key, bool value) { PrintKeyValue(key, value ? "true" : "false"); }
 
     // print inside array
     template <typename T>
-    void PrintElement(T element, std::string value_description = "") {
+    void PrintElement(T element) {
+        // If we are inside of an object, just use an empty string as the key
+        if (!get_top().is_array) {
+            PrintKeyValue("placeholder", element);
+            return;
+        }
         switch (output_type) {
             case (OutputType::text):
-                out << std::string(static_cast<size_t>(indents), '\t') << element;
-                if (value_description != "") {
-                    out << " (" << value_description << ")";
-                }
-                out << "\n";
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << element << "\n";
                 break;
             case (OutputType::html):
-                out << std::string(static_cast<size_t>(indents), '\t') << "<details><summary>";
-                if (set_as_type) {
-                    set_as_type = false;
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << "<details><summary>";
+                if (get_top().set_as_type) {
+                    get_top().set_as_type = false;
                     out << "<span class='type'>" << element << "</span>";
                 } else {
                     out << "<span class='val'>" << element << "</span>";
                 }
-                if (value_description != "") {
-                    out << " (<span class='val'>" << value_description << "</span>)";
-                }
                 out << "</summary></details>\n";
                 break;
             case (OutputType::json):
-                if (!is_first_item.top()) {
+            case (OutputType::vkconfig_output):
+                if (!get_top().is_first_item) {
                     out << ",\n";
                 } else {
-                    is_first_item.top() = false;
+                    get_top().is_first_item = false;
                 }
-                out << std::string(static_cast<size_t>(indents), '\t') << element;
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << element;
                 break;
             default:
                 break;
         }
     }
-    void PrintExtension(std::string ext_name, uint32_t revision, int min_width = 0) {
+    void PrintString(std::string string) {
         switch (output_type) {
             case (OutputType::text):
-                out << std::string(static_cast<size_t>(indents), '\t') << ext_name << std::string(min_width - ext_name.size(), ' ')
-                    << " : extension revision " << revision << "\n";
-                break;
             case (OutputType::html):
-                out << std::string(static_cast<size_t>(indents), '\t') << "<details><summary><span class='type'>" << ext_name
-                    << "</span>" << std::string(min_width - ext_name.size(), ' ') << " : extension revision <span class='val'>"
-                    << revision << "</span></summary></details>\n";
+                PrintElement(string);
                 break;
             case (OutputType::json):
-
+            case (OutputType::vkconfig_output):
+                PrintElement("\"" + EscapeJSONCString(string) + "\"");
+            default:
+                break;
+        }
+    }
+    void PrintExtension(std::string ext_name, uint32_t revision, size_t min_width = 0) {
+        switch (output_type) {
+            case (OutputType::text):
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << ext_name
+                    << std::string(min_width - ext_name.size(), ' ') << " : extension revision " << revision << "\n";
+                break;
+            case (OutputType::html):
+                out << std::string(static_cast<size_t>(get_top().indents), '\t') << "<details><summary>" << DecorateAsType(ext_name)
+                    << std::string(min_width - ext_name.size(), ' ') << " : extension revision "
+                    << DecorateAsValue(std::to_string(revision)) << "</summary></details>\n";
+                break;
+            case (OutputType::json):
+                PrintKeyValue(ext_name, revision);
+                break;
+            case (OutputType::vkconfig_output):
+                ObjectStart(ext_name);
+                PrintKeyValue("specVersion", revision);
+                ObjectEnd();
                 break;
             default:
                 break;
@@ -512,50 +654,176 @@ class Printer {
     }
     void IndentIncrease() {
         if (output_type == OutputType::text) {
-            indents++;
+            get_top().indents++;
         }
     }
     void IndentDecrease() {
         if (output_type == OutputType::text) {
-            indents--;
-            assert(indents >= 0 && "indents cannot go below zero");
+            get_top().indents--;
+            assert(get_top().indents >= 0 && "indents cannot go below zero");
         }
     }
 
-   protected:
+    std::string DecorateAsType(const std::string &input) {
+        if (output_type == OutputType::html)
+            return "<span class='type'>" + input + "</span>";
+        else
+            return input;
+    }
+
+    std::string DecorateAsValue(const std::string &input) {
+        if (output_type == OutputType::html)
+            return "<span class='val'>" + input + "</span>";
+        else
+            return input;
+    }
+
+  protected:
     OutputType output_type;
     std::ostream &out;
-    int indents = 0;
 
-    // header, subheader
-    bool set_next_header = false;
-    bool set_next_subheader = false;
+    struct StackNode {
+        int indents = 0;
 
-    // html coloring
-    bool set_as_type = false;
+        // header, subheader
+        bool set_next_header = false;
+        bool set_next_subheader = false;
 
-    // open <details>
-    bool set_details_open = false;
+        // html coloring
+        bool set_as_type = false;
 
-    // make object titles the color of types
-    bool set_object_name_as_type = false;
+        // open <details>
+        bool set_details_open = false;
 
-    // objects which are in an array
-    int element_index = -1;  // negative one is the sentinel value
+        // always open <details>
+        bool should_always_open = false;
 
-    // json
-    std::stack<bool> is_first_item;
+        // make object titles the color of types
+        bool set_object_name_as_type = false;
+
+        // ignores the min_width parameter
+        bool ignore_min_width_parameter = false;
+
+        // sets the next created object/child to ignore the min_width parameter
+        bool ignore_min_width_parameter_in_child = false;
+
+        // keep track of the spacing between names and values
+        size_t min_key_width = 0;
+
+        // objects which are in an array
+        int element_index = -1;  // negative one is the sentinel value
+
+        // json
+        bool is_first_item;  // for json: for adding a comma in between objects
+        bool is_array;       // for json: match pairs of {}'s and []'s
+    };
+
+    // Contains the details about the current 'object' in the tree
+    std::stack<StackNode> object_stack;
+
+    // Helper to get the current top of the object_stack
+    StackNode &get_top() { return object_stack.top(); }
+
+    // Optional 'description' for values
+    // Must be set right before the Print() function is called
+    std::string value_description;
+
+    // can only be called after a node was manually pushed onto the stack in the constructor
+    void push_node(bool array) {
+        StackNode node{};
+        node.indents = get_top().indents + 1;
+        node.is_array = array;
+        node.is_first_item = true;
+        node.ignore_min_width_parameter = get_top().ignore_min_width_parameter_in_child;
+        object_stack.push(node);
+    }
 
     // utility
     void PrintHeaderUnderlines(size_t length) {
-        assert(indents >= 0 && "indents must not be negative");
+        assert(get_top().indents >= 0 && "indents must not be negative");
         assert(length <= 10000 && "length shouldn't be unreasonably large");
-        if (set_next_header) {
-            out << std::string(static_cast<size_t>(indents), '\t') << std::string(length, '=') << "\n";
-            set_next_header = false;
-        } else if (set_next_subheader) {
-            out << std::string(static_cast<size_t>(indents), '\t') << std::string(length, '-') << "\n";
-            set_next_subheader = false;
+        if (get_top().set_next_header) {
+            out << std::string(static_cast<size_t>(get_top().indents), '\t') << std::string(length, '=') << "\n";
+            get_top().set_next_header = false;
+        } else if (get_top().set_next_subheader) {
+            out << std::string(static_cast<size_t>(get_top().indents), '\t') << std::string(length, '-') << "\n";
+            get_top().set_next_subheader = false;
         }
     }
+
+    // Replace special characters in strings with their escaped versions.
+    // <https://www.json.org/json-en.html>
+    std::string EscapeJSONCString(std::string string) {
+        if (output_type == OutputType::text || output_type == OutputType::html) return string;
+        std::string out{};
+        for (size_t i = 0; i < string.size(); i++) {
+            char c = string[i];
+            char out_c = c;
+            switch (c) {
+                case '\"':
+                case '\\':
+                    out.push_back('\\');
+                    break;
+                case '\b':
+                    out.push_back('\\');
+                    out_c = 'b';
+                    break;
+                case '\f':
+                    out.push_back('\\');
+                    out_c = 'f';
+                    break;
+                case '\n':
+                    out.push_back('\\');
+                    out_c = 'n';
+                    break;
+                case '\r':
+                    out.push_back('\\');
+                    out_c = 'r';
+                    break;
+                case '\t':
+                    out.push_back('\\');
+                    out_c = 't';
+                    break;
+            }
+            out.push_back(out_c);
+        }
+
+        return out;
+    }
+};
+// Purpose: When a Printer starts an object or array it will automatically indent the output. This isn't
+// always desired, requiring a manual decrease of indention. This wrapper facilitates that while also
+// automatically re-indenting the output to the previous indent level on scope exit.
+class IndentWrapper {
+  public:
+    IndentWrapper(Printer &p) : p(p) {
+        if (p.Type() == OutputType::text) p.IndentDecrease();
+    }
+    ~IndentWrapper() {
+        if (p.Type() == OutputType::text) p.IndentIncrease();
+    }
+
+  private:
+    Printer &p;
+};
+
+class ObjectWrapper {
+  public:
+    ObjectWrapper(Printer &p, std::string object_name) : p(p) { p.ObjectStart(object_name); }
+    ObjectWrapper(Printer &p, std::string object_name, size_t count_subobjects) : p(p) {
+        p.ObjectStart(object_name, static_cast<int32_t>(count_subobjects));
+    }
+    ~ObjectWrapper() { p.ObjectEnd(); }
+
+  private:
+    Printer &p;
+};
+
+class ArrayWrapper {
+  public:
+    ArrayWrapper(Printer &p, std::string array_name, size_t element_count = 0) : p(p) { p.ArrayStart(array_name, element_count); }
+    ~ArrayWrapper() { p.ArrayEnd(); }
+
+  private:
+    Printer &p;
 };
